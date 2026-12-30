@@ -631,6 +631,7 @@
         <button id="viewSingle" class="active">逐题</button>
         <button id="viewAll">整卷</button>
       </div>
+      <button class="btn" id="autoNextBtn" title="选完答案后自动跳到下一题">↪ 自动下一题：开</button>
       <button class="btn" id="themeBtn" title="切换深浅色">🌙</button>
     </div>
   </div>
@@ -727,10 +728,53 @@ let state = loadState() || {
   currentPos: 0,      // index in filtered list
   submitted: false,
   elapsed: 0,
-  dark: false
+  dark: false,
+  autoNext: true
 };
 
+if (state.autoNext === undefined) state.autoNext = true;
 if (state.dark) document.documentElement.classList.add('dark');
+
+let autoNextTimer = null;
+function cancelAutoNext() {
+  if (autoNextTimer) {
+    clearTimeout(autoNextTimer);
+    autoNextTimer = null;
+  }
+}
+function scheduleAutoNext(qIdx, filterWasUnanswered) {
+  cancelAutoNext();
+  if (!state.autoNext || state.view !== 'single' || state.submitted) return;
+  const isPractice = state.mode === 'practice';
+  if (isPractice && !isCorrect(qIdx)) return; // 刷题模式答错时停留在当前题看解析
+  const delay = isPractice ? 450 : 220;
+  autoNextTimer = setTimeout(() => {
+    autoNextTimer = null;
+    if (state.view !== 'single' || state.submitted) return;
+    const filtered = getFilteredOrder();
+    if (filterWasUnanswered && state.filter === 'unanswered') {
+      if (filtered.length === 0) {
+        showToast('所有题目已作答完毕，可以交卷啦');
+      } else {
+        if (state.currentPos >= filtered.length) state.currentPos = 0;
+        saveState();
+        renderAll();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+    const pos = filtered.indexOf(qIdx);
+    if (pos === -1) return;
+    if (pos < filtered.length - 1) {
+      state.currentPos = pos + 1;
+      saveState();
+      renderAll();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      showToast('已是最后一题，可点击交卷判分');
+    }
+  }, delay);
+}
 
 let timerHandle = null;
 function startTimer() {
@@ -813,6 +857,11 @@ function renderHeaderAndControls() {
   document.getElementById('viewSingle').classList.toggle('active', state.view === 'single');
   document.getElementById('viewAll').classList.toggle('active', state.view === 'all');
   document.getElementById('themeBtn').textContent = state.dark ? '☀️' : '🌙';
+  const autoNextBtn = document.getElementById('autoNextBtn');
+  autoNextBtn.textContent = state.autoNext ? '↪ 自动下一题：开' : '↪ 自动下一题：关';
+  autoNextBtn.style.color = state.autoNext ? 'var(--primary)' : 'var(--text-muted)';
+  autoNextBtn.style.borderColor = state.autoNext ? 'var(--primary)' : 'var(--border)';
+  autoNextBtn.style.background = state.autoNext ? 'var(--primary-soft)' : 'var(--surface)';
 
   const submitBtn = document.getElementById('submitBtn');
   if (state.submitted) {
@@ -889,6 +938,7 @@ function renderStatsAndSheet() {
     if (state.flagged[qIdx]) btn.classList.add('flagged');
     if (qIdx === activeQIdx) btn.classList.add('current');
     btn.addEventListener('click', () => {
+      cancelAutoNext();
       if (state.view === 'single') {
         let pos = filtered.indexOf(qIdx);
         if (pos === -1) {
@@ -986,9 +1036,15 @@ function buildQuestionCard(qIdx, displayNum) {
     btn.addEventListener('click', () => {
       if (isRevealed(qIdx)) return;
       const origIdx = Number(btn.dataset.orig);
+      const filterWasUnanswered = state.filter === 'unanswered';
       state.answers[qIdx] = origIdx;
       saveState();
+      if (filterWasUnanswered && state.autoNext && state.view === 'single' && !state.submitted && !(state.mode === 'practice' && !isCorrect(qIdx))) {
+        scheduleAutoNext(qIdx, true);
+        return;
+      }
       renderAll();
+      scheduleAutoNext(qIdx, false);
     });
   });
 
@@ -1056,6 +1112,7 @@ function renderAll() {
 }
 
 function resetExam(newOrder, shuffleOpts, msg) {
+  cancelAutoNext();
   state.order = newOrder;
   state.optOrder = QUESTIONS.map(() => shuffleOpts ? shuffle([0, 1, 2, 3]) : [0, 1, 2, 3]);
   state.answers = {};
@@ -1072,24 +1129,35 @@ function resetExam(newOrder, shuffleOpts, msg) {
 
 // Events
 document.getElementById('modeExam').addEventListener('click', () => {
+  cancelAutoNext();
   state.mode = 'exam';
   saveState();
   renderAll();
 });
 document.getElementById('modePractice').addEventListener('click', () => {
+  cancelAutoNext();
   state.mode = 'practice';
   saveState();
   renderAll();
 });
 document.getElementById('viewSingle').addEventListener('click', () => {
+  cancelAutoNext();
   state.view = 'single';
   saveState();
   renderAll();
 });
 document.getElementById('viewAll').addEventListener('click', () => {
+  cancelAutoNext();
   state.view = 'all';
   saveState();
   renderAll();
+});
+document.getElementById('autoNextBtn').addEventListener('click', () => {
+  state.autoNext = !state.autoNext;
+  if (!state.autoNext) cancelAutoNext();
+  saveState();
+  renderHeaderAndControls();
+  showToast(state.autoNext ? '已开启：作答后自动跳到下一题' : '已关闭：需手动切换下一题');
 });
 document.getElementById('themeBtn').addEventListener('click', () => {
   state.dark = !state.dark;
@@ -1100,6 +1168,7 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 
 document.querySelectorAll('#filterBar .chip').forEach(btn => {
   btn.addEventListener('click', () => {
+    cancelAutoNext();
     state.filter = btn.dataset.filter;
     state.currentPos = 0;
     saveState();
@@ -1108,6 +1177,7 @@ document.querySelectorAll('#filterBar .chip').forEach(btn => {
 });
 
 document.getElementById('prevBtn').addEventListener('click', () => {
+  cancelAutoNext();
   if (state.currentPos > 0) {
     state.currentPos--;
     saveState();
@@ -1116,6 +1186,7 @@ document.getElementById('prevBtn').addEventListener('click', () => {
   }
 });
 document.getElementById('nextBtn').addEventListener('click', () => {
+  cancelAutoNext();
   const len = getFilteredOrder().length;
   if (state.currentPos < len - 1) {
     state.currentPos++;
@@ -1126,6 +1197,7 @@ document.getElementById('nextBtn').addEventListener('click', () => {
 });
 
 document.getElementById('submitBtn').addEventListener('click', () => {
+  cancelAutoNext();
   if (state.submitted) return;
   const total = state.order.length;
   const answered = state.order.filter(i => state.answers[i] !== undefined).length;
@@ -1183,8 +1255,10 @@ document.addEventListener('keydown', e => {
   const qIdx = filtered[state.currentPos];
 
   if (e.key === 'ArrowLeft') {
+    cancelAutoNext();
     if (state.currentPos > 0) { state.currentPos--; saveState(); renderAll(); }
   } else if (e.key === 'ArrowRight') {
+    cancelAutoNext();
     if (state.currentPos < filtered.length - 1) { state.currentPos++; saveState(); renderAll(); }
   } else if (e.key.toLowerCase() === 'f') {
     if (state.flagged[qIdx]) delete state.flagged[qIdx];
@@ -1196,9 +1270,15 @@ document.addEventListener('keydown', e => {
     const dispIdx = map[e.key.toLowerCase()];
     if (dispIdx !== undefined) {
       const optOrder = state.optOrder[qIdx] || [0, 1, 2, 3];
+      const filterWasUnanswered = state.filter === 'unanswered';
       state.answers[qIdx] = optOrder[dispIdx];
       saveState();
+      if (filterWasUnanswered && state.autoNext && state.view === 'single' && !state.submitted && !(state.mode === 'practice' && !isCorrect(qIdx))) {
+        scheduleAutoNext(qIdx, true);
+        return;
+      }
       renderAll();
+      scheduleAutoNext(qIdx, false);
     }
   }
 });
